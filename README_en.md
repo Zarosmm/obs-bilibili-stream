@@ -137,16 +137,14 @@ The plugin will be installed to `/usr/lib/obs-plugins/` directory.
 
 3. **Start Streaming**:
     - Go to **Bilibili直播** → **开始直播** (Start Streaming).
-    - Use the individual copy buttons for the **Server Address** and **Stream Key**. The key is hidden by default.
-    - In OBS, go to **Settings** → **Stream**, set:
-        - Service: Custom
-        - Server: Paste RTMP address (e.g., `rtmp://live-push.bilivideo.com/live-bvc/`)
-        - Stream Key: Paste the stream key (e.g., `?streamname=...`)
-    - Click **开始直播** (Start Streaming) in OBS.
+    - Bilibili's stream key does not change, so it only has to be set up once:
+        - **First time**: after going live the plugin copies the **Server Address** and then the **Stream Key** to the clipboard. In OBS **Settings** → **Stream** (Service: Custom), paste the key with Ctrl+V and pick the server from the clipboard history with Win+V (or use the copy buttons when clipboard history is off). The plugin only reads the OBS stream settings and never changes them.
+        - **Afterwards**: the plugin compares the OBS stream settings read-only. It says so once the first time they match this room; later go-lives show no dialog, just start streaming in OBS. If the settings stop matching, the first-time flow comes back.
+    - If Bilibili asks for face verification, complete it on your phone as the dialog says and click **重新开播** (Retry). Some categories require it for every broadcast; the plugin cannot skip it.
 
 4. **End Streaming**:
-    - Click **停止直播** (Stop Streaming) in OBS.
-    - Go to **Bilibili直播** → **停止直播** to close the Bilibili livestream room.
+    - Click **停止直播** (Stop Streaming) in OBS. The plugin asks whether to close the Bilibili room as well; **Bilibili直播** → **关闭直播间** (Close Room) also closes it at any time.
+    - After an OBS restart the plugin reads the room state from Bilibili, so a room that is still live can be closed too.
 
 ## Troubleshooting
 

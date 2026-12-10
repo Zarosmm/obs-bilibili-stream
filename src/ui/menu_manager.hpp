@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <QMenuBar>
 #include <QAction>
 #include <QObject>
@@ -10,6 +10,7 @@ public:
 	struct Actions {
 		QAction *scanQrcode = nullptr;
 		QAction *loginStatus = nullptr;
+		QAction *logout = nullptr;
 		QAction *streamToggle = nullptr;
 		QAction *openRoom = nullptr;
 		QAction *updateRoomInfo = nullptr;
@@ -20,6 +21,7 @@ public:
 
 signals:
 	void scanQrcodeClicked();
+	void logoutClicked();
 	void streamToggleClicked();
 	void openRoomClicked();
 	void updateRoomInfoClicked();
