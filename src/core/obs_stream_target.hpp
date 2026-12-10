@@ -15,6 +15,9 @@ public:
 	// Replaces the OBS stream destination with a custom RTMP server and key and
 	// saves it. Refuses while OBS is streaming.
 	static bool apply(const std::string &rtmpAddr, const std::string &rtmpCode);
+	// A one-way id of the stream a key belongs to (streamname and key; the
+	// per-start trid is ignored), safe to store in the plugin config.
+	static std::string streamId(const std::string &rtmpCode);
 	// Exposed for tests.
 	static bool sameStream(const std::string &serverA, const std::string &keyA, const std::string &serverB,
 			       const std::string &keyB);

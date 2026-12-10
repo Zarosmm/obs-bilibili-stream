@@ -1,6 +1,7 @@
 #include "core/obs_stream_target.hpp"
 #include <obs-module.h>
 #include <obs-frontend-api.h>
+#include <QCryptographicHash>
 #include <QString>
 #include <QUrl>
 #include <QUrlQuery>
@@ -53,6 +54,19 @@ bool ObsStreamTarget::sameStream(const std::string &serverA, const std::string &
 		return qa.queryItemValue(name) == qb.queryItemValue(name) &&
 		       qa.queryItemValue(secret) == qb.queryItemValue(secret) && !qa.queryItemValue(secret).isEmpty();
 	return keyA == keyB;
+}
+
+std::string ObsStreamTarget::streamId(const std::string &rtmpCode)
+{
+	if (rtmpCode.empty())
+		return {};
+	const QUrlQuery query = keyQuery(rtmpCode);
+	const auto name = QStringLiteral("streamname");
+	const auto secret = QStringLiteral("key");
+	const QString identity = query.hasQueryItem(name) && query.hasQueryItem(secret)
+					 ? query.queryItemValue(name) + QLatin1Char('\n') + query.queryItemValue(secret)
+					 : QString::fromStdString(rtmpCode);
+	return QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex().left(16).toStdString();
 }
 
 bool ObsStreamTarget::matches(const std::string &rtmpAddr, const std::string &rtmpCode)

@@ -10,6 +10,7 @@
 #include "ui/dialog_factory.hpp"
 #include "core/config_manager.hpp"
 #include "core/qr_generator.hpp"
+#include "core/obs_stream_target.hpp"
 #include "bilibili_api.hpp"
 #include "http_client.hpp"
 #include "plugin_utils.hpp"
@@ -79,6 +80,7 @@ private:
 	void startLive(bool afterFaceAuth);
 	void stopLive(bool quiet);
 	void offerToStopRoom();
+	void showStreamStarted(const std::string &rtmpAddr, const std::string &rtmpCode);
 	void applyRoomTitle(const std::string &title);
 	void applyRoomPartition(int areaId, int partId);
 
@@ -441,7 +443,7 @@ void BilibiliStreamPlugin::startLive(bool afterFaceAuth)
 			if (result->ok) {
 				m_config.config().streaming = true;
 				updateActions();
-				UI::DialogFactory::streamStarted(parent, result->rtmpAddr, result->rtmpCode);
+				showStreamStarted(result->rtmpAddr, result->rtmpCode);
 			} else if (result->errorCode == Bili::FACE_AUTH_REQUIRED ||
 				   result->errorCode == Bili::FACE_AUTH_REQUIRED_ALT) {
 				if (UI::DialogFactory::faceAuth(parent, result->faceUrl,
@@ -451,6 +453,27 @@ void BilibiliStreamPlugin::startLive(bool afterFaceAuth)
 				UI::DialogFactory::message(QString::fromUtf8(result->message.c_str()), "开播失败");
 			}
 		});
+}
+
+// The "OBS is already set up" reminder is shown once per stream. After that a
+// go-live that finds OBS still set up for the same stream shows nothing. When
+// OBS no longer matches, the full dialog comes back (and copies the server and
+// key), and the reminder is shown once more after OBS matches again.
+void BilibiliStreamPlugin::showStreamStarted(const std::string &rtmpAddr, const std::string &rtmpCode)
+{
+	auto &cfg = m_config.config();
+	const std::string id = Core::ObsStreamTarget::streamId(rtmpCode);
+	if (!id.empty() && cfg.ready_notice == id && Core::ObsStreamTarget::matches(rtmpAddr, rtmpCode))
+		return;
+
+	UI::DialogFactory::streamStarted((QWidget *)obs_frontend_get_main_window(), rtmpAddr, rtmpCode);
+
+	// The user may have filled OBS in from the dialog; judge by the state after it.
+	const std::string notice = Core::ObsStreamTarget::matches(rtmpAddr, rtmpCode) ? id : std::string{};
+	if (cfg.ready_notice != notice) {
+		cfg.ready_notice = notice;
+		m_config.save();
+	}
 }
 
 // OBS stopped streaming while the Bilibili room is still marked live: an open
