@@ -1,4 +1,4 @@
-#include "ui/dialog_factory.hpp"
+﻿#include "ui/dialog_factory.hpp"
 #include <obs-frontend-api.h>
 #include <QDialog>
 #include <QLabel>
@@ -13,8 +13,10 @@
 #include <QCheckBox>
 #include <QDeadlineTimer>
 #include <QFormLayout>
+#include <QMessageBox>
 #include <charconv>
 #include "core/qr_generator.hpp"
+#include "core/obs_stream_target.hpp"
 #include "bilibili_api.hpp"
 #include "http_client.hpp"
 #include <memory>
@@ -44,6 +46,7 @@ static bool parseAreaId(const json11::Json &value, int &id)
 // dialog is closed.
 struct QrPollState {
 	std::string qrKey;
+	std::string deviceCookies;
 	QDeadlineTimer expires{180000};
 	int consecutiveErrors = 0;
 	bool inFlight = false;
@@ -80,6 +83,7 @@ void DialogFactory::message(const QString &msg, const QString &title, QWidget *p
 }
 
 QDialog *DialogFactory::qrLogin(QWidget *parent, const std::string &qrData, const std::string &qrKey,
+				const std::string &deviceCookies,
 				std::function<void(const std::string &cookies)> onSuccess)
 {
 	QDialog *dialog = createBaseDialog("Bilibili 登录二维码", parent);
@@ -108,6 +112,7 @@ QDialog *DialogFactory::qrLogin(QWidget *parent, const std::string &qrData, cons
 	auto *timer = new QTimer(dialog);
 	auto state = std::make_shared<QrPollState>();
 	state->qrKey = qrKey;
+	state->deviceCookies = deviceCookies;
 	const auto stopPolling = [state, timer, qrLabel, status](const QString &text) {
 		state->stopped = true;
 		timer->stop();
@@ -129,6 +134,7 @@ QDialog *DialogFactory::qrLogin(QWidget *parent, const std::string &qrData, cons
 		Http::HttpClient::runAsync(
 			dialog,
 			[state, result]() {
+				result->cookies = state->deviceCookies;
 				result->status = Bili::BiliApi::qrLogin(state->qrKey, result->cookies, result->message);
 			},
 			[=]() {
@@ -182,16 +188,37 @@ QDialog *DialogFactory::qrLogin(QWidget *parent, const std::string &qrData, cons
 	return dialog;
 }
 
-QDialog *DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, const std::string &rtmpCode)
+bool DialogFactory::confirm(QWidget *parent, const QString &title, const QString &text, const QString &accept,
+			    const QString &reject)
 {
-	auto *dialog = createBaseDialog(QStringLiteral("Bilibili 推流设置"), parent);
-	auto *layout = static_cast<QVBoxLayout *>(dialog->layout());
-	auto *instructions = new QLabel(QStringLiteral("在 OBS 的「设置 → 推流 → 自定义」中分别粘贴服务器和推流码。"));
-	instructions->setWordWrap(true);
-	layout->addWidget(instructions);
+	QMessageBox box(parent ? parent : (QWidget *)obs_frontend_get_main_window());
+	box.setIcon(QMessageBox::Question);
+	box.setWindowTitle(title);
+	box.setText(text);
+	box.setTextFormat(Qt::PlainText);
+	auto *yes = box.addButton(accept, QMessageBox::AcceptRole);
+	auto *no = box.addButton(reject, QMessageBox::RejectRole);
+	box.setDefaultButton(no);
+	box.exec();
+	return box.clickedButton() == yes;
+}
 
+void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, const std::string &rtmpCode)
+{
+	auto *dialog = createBaseDialog(QStringLiteral("Bilibili 直播已开启"), parent);
+	auto *layout = static_cast<QVBoxLayout *>(dialog->layout());
+
+	auto *status = new QLabel();
+	status->setWordWrap(true);
+	status->setTextFormat(Qt::PlainText);
+	layout->addWidget(status);
+
+	// Server and key, folded away once OBS already has them.
+	auto *details = new QWidget();
+	auto *detailsLayout = new QVBoxLayout(details);
+	detailsLayout->setContentsMargins(0, 0, 0, 0);
 	auto *form = new QFormLayout();
-	layout->addLayout(form);
+	detailsLayout->addLayout(form);
 	auto addCopyRow = [dialog, form](const QString &label, const QString &value, bool secret) {
 		auto *row = new QHBoxLayout();
 		auto *field = new QLineEdit(value);
@@ -211,55 +238,143 @@ QDialog *DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAd
 		});
 		return field;
 	};
-
 	addCopyRow(QStringLiteral("服务器地址"), QString::fromStdString(rtmpAddr), false);
 	auto *keyField = addCopyRow(QStringLiteral("推流码"), QString::fromStdString(rtmpCode), true);
 	auto *showKey = new QCheckBox(QStringLiteral("显示推流码"));
 	QObject::connect(showKey, &QCheckBox::toggled, keyField, [keyField](bool visible) {
 		keyField->setEchoMode(visible ? QLineEdit::Normal : QLineEdit::Password);
 	});
-	layout->addWidget(showKey);
+	detailsLayout->addWidget(showKey);
+	layout->addWidget(details);
 
+	auto *buttons = new QHBoxLayout();
+	auto *toggleDetails = new QPushButton(QStringLiteral("查看推流信息"));
+	auto *apply = new QPushButton(QStringLiteral("填入 OBS…"));
+	apply->setToolTip(QStringLiteral("把服务器和推流码写入 OBS「设置 → 推流」，替换当前的推流设置"));
+	auto *startStreaming = new QPushButton(QStringLiteral("开始推流"));
 	auto *close = new QPushButton(QStringLiteral("关闭"));
-	layout->addWidget(close);
-	close->setFocus();
+	for (auto *button : {toggleDetails, apply, startStreaming, close})
+		button->setAutoDefault(false);
+	buttons->addWidget(toggleDetails);
+	buttons->addStretch(1);
+	buttons->addWidget(apply);
+	buttons->addWidget(startStreaming);
+	buttons->addWidget(close);
+	layout->addLayout(buttons);
+
+	const auto refresh = [=]() {
+		const bool ready = Core::ObsStreamTarget::matches(rtmpAddr, rtmpCode);
+		const bool streaming = obs_frontend_streaming_active();
+		if (ready && streaming)
+			status->setText(QStringLiteral("OBS 正在推流到这个直播间。"));
+		else if (ready)
+			status->setText(QStringLiteral("OBS 的推流设置已经是这个直播间，无需再复制推流码。"
+						       "点「开始推流」即可。"));
+		else if (streaming)
+			status->setText(
+				QStringLiteral("OBS 正在推流到其他地址。停止推流后，在「设置 → 推流 → 自定义」中"
+					       "填入下面的服务器和推流码。"));
+		else
+			status->setText(
+				QStringLiteral("OBS 的推流设置还不是这个直播间。可以在「设置 → 推流 → 自定义」中"
+					       "粘贴下面的服务器和推流码，或点「填入 OBS」由插件替你填写。"));
+		details->setVisible(!ready);
+		toggleDetails->setVisible(ready);
+		apply->setVisible(!ready);
+		apply->setEnabled(!streaming);
+		startStreaming->setVisible(!streaming);
+		startStreaming->setEnabled(ready);
+		(ready && !streaming ? startStreaming : close)->setDefault(true);
+		(ready && !streaming ? startStreaming : close)->setFocus();
+		dialog->adjustSize();
+	};
+
+	QObject::connect(toggleDetails, &QPushButton::clicked, dialog, [details, toggleDetails, dialog]() {
+		details->setVisible(!details->isVisible());
+		toggleDetails->setText(details->isVisible() ? QStringLiteral("隐藏推流信息")
+							    : QStringLiteral("查看推流信息"));
+		dialog->adjustSize();
+	});
+	QObject::connect(apply, &QPushButton::clicked, dialog, [=]() {
+		const QString current = QString::fromStdString(Core::ObsStreamTarget::describeCurrent());
+		if (!confirm(dialog, QStringLiteral("填入 OBS 推流设置"),
+			     QStringLiteral("这会把 OBS 当前配置文件的推流设置\n\n%1\n\n替换为 B 站的服务器和推流码，"
+					    "并立即保存。以后要换回，需要在「设置 → 推流」中手动修改。")
+				     .arg(current),
+			     QStringLiteral("替换"), QStringLiteral("取消")))
+			return;
+		if (!Core::ObsStreamTarget::apply(rtmpAddr, rtmpCode)) {
+			message(QStringLiteral("无法写入 OBS 推流设置，请手动复制粘贴。"), QStringLiteral("填入 OBS"),
+				dialog);
+			return;
+		}
+		refresh();
+	});
+	QObject::connect(startStreaming, &QPushButton::clicked, dialog, [dialog]() {
+		if (!obs_frontend_streaming_active())
+			obs_frontend_streaming_start();
+		dialog->accept();
+	});
 	QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
 	QObject::connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
-	dialog->setMinimumWidth(440);
+
+	refresh();
+	dialog->setMinimumWidth(460);
 	dialog->exec();
-	return dialog;
 }
 
-QDialog *DialogFactory::faceAuth(QWidget *parent, const std::string &faceUrl)
+bool DialogFactory::faceAuth(QWidget *parent, const std::string &faceUrl, const QString &detail, bool retried)
 {
-	QDialog *dialog = createBaseDialog("实名认证（人脸识别）", parent);
+	QDialog *dialog = createBaseDialog(QStringLiteral("开播前需要人脸认证"), parent);
 	QVBoxLayout *layout = (QVBoxLayout *)dialog->layout();
 
-	QLabel *qrLabel = new QLabel();
-	QPixmap pixmap = Core::QrGenerator::generate(faceUrl);
-	if (pixmap.isNull()) {
-		qrLabel->setText("二维码生成失败，请检查网络或日志");
-	} else {
-		qrLabel->setPixmap(pixmap);
+	QString text;
+	if (retried)
+		text = QStringLiteral("B 站还没有确认认证结果。如果刚完成认证，请稍等几秒再点「重新开播」。\n\n");
+	text += faceUrl.empty()
+			? QStringLiteral("B 站要求这次开播前先完成人脸认证，但没有返回认证链接。"
+					 "请按下方 B 站的提示完成认证，然后回到这里点「重新开播」。")
+			: QStringLiteral("B 站要求这次开播前先完成人脸认证。请用手机 Bilibili App 扫描下面的二维码"
+					 "完成认证，然后点「重新开播」。");
+	auto *tip = new QLabel(text);
+	tip->setTextFormat(Qt::PlainText);
+	tip->setWordWrap(true);
+	layout->addWidget(tip);
+
+	if (!faceUrl.empty()) {
+		auto *qrLabel = new QLabel();
+		QPixmap pixmap = Core::QrGenerator::generate(faceUrl);
+		if (pixmap.isNull())
+			qrLabel->setText(QStringLiteral("二维码生成失败，请在手机 Bilibili App 中完成认证"));
+		else
+			qrLabel->setPixmap(pixmap);
+		qrLabel->setAlignment(Qt::AlignCenter);
+		layout->addWidget(qrLabel);
 	}
-	qrLabel->setAlignment(Qt::AlignCenter);
 
-	QLabel *tipLabel = new QLabel("请使用<b>手机 Bilibili App</b> 扫描下方二维码完成人脸认证。<br>"
-				      "认证完成后，请重新点击开始直播。");
-	tipLabel->setWordWrap(true);
-	tipLabel->setAlignment(Qt::AlignCenter);
+	auto *note = new QLabel(QStringLiteral("部分分区按 B 站规定每次开播都需要认证，插件无法跳过；"
+					       "每天的认证次数有限，请不要反复扫码。") +
+				(detail.isEmpty() ? QString() : QStringLiteral("\nB 站提示：") + detail));
+	note->setTextFormat(Qt::PlainText);
+	note->setWordWrap(true);
+	note->setEnabled(false);
+	layout->addWidget(note);
 
-	QPushButton *closeBtn = new QPushButton("我已完成认证");
+	auto *buttons = new QHBoxLayout();
+	auto *cancel = new QPushButton(QStringLiteral("取消"));
+	auto *retry = new QPushButton(QStringLiteral("重新开播"));
+	retry->setDefault(true);
+	buttons->addStretch(1);
+	buttons->addWidget(cancel);
+	buttons->addWidget(retry);
+	layout->addLayout(buttons);
 
-	layout->addWidget(tipLabel);
-	layout->addWidget(qrLabel);
-	layout->addWidget(closeBtn);
-
-	QObject::connect(closeBtn, &QPushButton::clicked, dialog, &QDialog::accept);
-	QObject::connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
-
-	dialog->exec();
-	return dialog;
+	QObject::connect(retry, &QPushButton::clicked, dialog, &QDialog::accept);
+	QObject::connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+	dialog->setMinimumWidth(380);
+	const bool accepted = dialog->exec() == QDialog::Accepted;
+	dialog->deleteLater();
+	return accepted;
 }
 
 QDialog *DialogFactory::roomSettings(QWidget *parent, const std::string &roomUrl, const std::string &currentTitle,

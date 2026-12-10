@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <QWidget>
 #include <QString>
 #include <string>
@@ -10,9 +10,16 @@ class DialogFactory {
 public:
 	static void message(const QString &msg, const QString &title, QWidget *parent = nullptr);
 	static QDialog *qrLogin(QWidget *parent, const std::string &qrData, const std::string &qrKey,
+				const std::string &deviceCookies,
 				std::function<void(const std::string &cookies)> onSuccess);
-	static QDialog *streamStarted(QWidget *parent, const std::string &rtmpAddr, const std::string &rtmpCode);
-	static QDialog *faceAuth(QWidget *parent, const std::string &faceUrl);
+	static bool confirm(QWidget *parent, const QString &title, const QString &text, const QString &accept,
+			    const QString &reject);
+	// Shown after the room went live. When OBS already streams to this room the
+	// stream key is not shown again; otherwise it can be copied, or written into
+	// OBS when the user asks for it.
+	static void streamStarted(QWidget *parent, const std::string &rtmpAddr, const std::string &rtmpCode);
+	// Returns true when the user finished the verification and wants to retry.
+	static bool faceAuth(QWidget *parent, const std::string &faceUrl, const QString &detail, bool retried);
 	static QDialog *roomSettings(QWidget *parent, const std::string &roomUrl, const std::string &currentTitle,
 				     int currentAreaId, int currentPartId, const json11::Json &partitionData,
 				     const QString &partitionError,
