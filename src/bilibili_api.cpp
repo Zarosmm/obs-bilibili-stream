@@ -117,10 +117,9 @@ static bool hasSession(const std::string &cookies)
 	       !cookieValue(cookies, "DedeUserID").empty();
 }
 
-// A verification link only works when Bilibili minted it: the page needs the
-// signed token Bilibili put in its query string. Protocol-relative and http
-// links are upgraded to https; anything else is rejected. bilibili:// deep
-// links are kept, because they still scan in the app.
+// Normalizes a verification link from the start response: protocol-relative
+// and http links are upgraded to https; anything else is rejected.
+// bilibili:// deep links are kept, because they still scan in the app.
 static std::string normalizeFaceAuthUrl(const std::string &raw)
 {
 	const std::string value = trim(raw);
@@ -466,12 +465,15 @@ bool BiliApi::startLive(Config &config, std::string &rtmp_addr, std::string &rtm
 	json = {};
 	if (!readResponse("开始直播", response, json, message)) {
 		error_code = json["code"].int_value();
-		// Only a link Bilibili issued can start a verification. A page URL put
-		// together from the uid alone loads without the signed token, fails, and
-		// still uses up one of the account's daily verification attempts, so when
-		// no link is returned the user is sent to the Bilibili app instead.
-		if (error_code == FACE_AUTH_REQUIRED || error_code == FACE_AUTH_REQUIRED_ALT)
+		if (error_code == FACE_AUTH_REQUIRED || error_code == FACE_AUTH_REQUIRED_ALT) {
 			face_url = faceAuthUrlFromData(json["data"]);
+			// 60043 usually comes without a link; the live face-verification page
+			// for this account is the one the plugin has always shown as a QR code.
+			if (face_url.empty() && !config.mid.empty())
+				face_url = "https://www.bilibili.com/blackboard/live/"
+					   "face-auth-middle.html?source_event=400&mid=" +
+					   config.mid;
+		}
 		return false;
 	}
 

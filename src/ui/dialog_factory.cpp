@@ -14,6 +14,7 @@
 #include <QDeadlineTimer>
 #include <QFormLayout>
 #include <QMessageBox>
+#include <QMimeData>
 #include <charconv>
 #include "core/qr_generator.hpp"
 #include "core/obs_stream_target.hpp"
@@ -203,6 +204,22 @@ bool DialogFactory::confirm(QWidget *parent, const QString &title, const QString
 	return box.clickedButton() == yes;
 }
 
+// Copies text to the clipboard. A stream key stays in the local clipboard
+// history (Win+V) but is kept out of the cloud clipboard sync.
+static void copyText(const QString &text, bool secret)
+{
+	auto *data = new QMimeData();
+	data->setText(text);
+#ifdef _WIN32
+	if (secret)
+		data->setData(QStringLiteral("application/x-qt-windows-mime;value=\"CanUploadToCloudClipboard\""),
+			      QByteArray(4, '\0'));
+#else
+	(void)secret;
+#endif
+	QApplication::clipboard()->setMimeData(data);
+}
+
 void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, const std::string &rtmpCode)
 {
 	auto *dialog = createBaseDialog(QStringLiteral("Bilibili 直播已开启"), parent);
@@ -231,8 +248,8 @@ void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, 
 		row->addWidget(field, 1);
 		row->addWidget(copy);
 		form->addRow(label, row);
-		QObject::connect(copy, &QPushButton::clicked, dialog, [copy, field]() {
-			QApplication::clipboard()->setText(field->text());
+		QObject::connect(copy, &QPushButton::clicked, dialog, [copy, field, secret]() {
+			copyText(field->text(), secret);
 			copy->setText(QStringLiteral("已复制"));
 			QTimer::singleShot(1500, copy, [copy]() { copy->setText(QStringLiteral("复制")); });
 		});
@@ -262,6 +279,15 @@ void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, 
 	buttons->addWidget(close);
 	layout->addLayout(buttons);
 
+#ifdef _WIN32
+	const QString pasteHint = QStringLiteral("按 Win+V 可从剪贴板历史中分别选择，");
+#else
+	const QString pasteHint;
+#endif
+	const QString notReadyText =
+		QStringLiteral("OBS 的推流设置还不是这个直播间。已把服务器地址和推流码依次复制到剪贴板，") + pasteHint +
+		QStringLiteral("粘贴到「设置 → 推流 → 自定义」即可（直接 Ctrl+V 粘贴的是推流码）。"
+			       "没有开启剪贴板历史时，请用下面的「复制」按钮；也可以点「填入 OBS」由插件替你填写。");
 	const auto refresh = [=]() {
 		const bool ready = Core::ObsStreamTarget::matches(rtmpAddr, rtmpCode);
 		const bool streaming = obs_frontend_streaming_active();
@@ -275,9 +301,7 @@ void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, 
 				QStringLiteral("OBS 正在推流到其他地址。停止推流后，在「设置 → 推流 → 自定义」中"
 					       "填入下面的服务器和推流码。"));
 		else
-			status->setText(
-				QStringLiteral("OBS 的推流设置还不是这个直播间。可以在「设置 → 推流 → 自定义」中"
-					       "粘贴下面的服务器和推流码，或点「填入 OBS」由插件替你填写。"));
+			status->setText(notReadyText);
 		details->setVisible(!ready);
 		toggleDetails->setVisible(ready);
 		apply->setVisible(!ready);
@@ -319,6 +343,13 @@ void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, 
 	QObject::connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
 
 	refresh();
+	// Put both values on the clipboard right away, server first and key last,
+	// so each one is a separate entry in the clipboard history. Only when OBS
+	// is not set up yet; nothing is copied once it already streams to this room.
+	if (!Core::ObsStreamTarget::matches(rtmpAddr, rtmpCode)) {
+		copyText(QString::fromStdString(rtmpAddr), false);
+		QTimer::singleShot(800, qApp, [rtmpCode]() { copyText(QString::fromStdString(rtmpCode), true); });
+	}
 	dialog->setMinimumWidth(460);
 	dialog->exec();
 }
