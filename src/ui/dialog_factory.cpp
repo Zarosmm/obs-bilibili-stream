@@ -266,15 +266,12 @@ void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, 
 
 	auto *buttons = new QHBoxLayout();
 	auto *toggleDetails = new QPushButton(QStringLiteral("查看推流信息"));
-	auto *apply = new QPushButton(QStringLiteral("填入 OBS…"));
-	apply->setToolTip(QStringLiteral("把服务器和推流码写入 OBS「设置 → 推流」，替换当前的推流设置"));
 	auto *startStreaming = new QPushButton(QStringLiteral("开始推流"));
 	auto *close = new QPushButton(QStringLiteral("关闭"));
-	for (auto *button : {toggleDetails, apply, startStreaming, close})
+	for (auto *button : {toggleDetails, startStreaming, close})
 		button->setAutoDefault(false);
 	buttons->addWidget(toggleDetails);
 	buttons->addStretch(1);
-	buttons->addWidget(apply);
 	buttons->addWidget(startStreaming);
 	buttons->addWidget(close);
 	layout->addLayout(buttons);
@@ -287,7 +284,7 @@ void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, 
 	const QString notReadyText =
 		QStringLiteral("OBS 的推流设置还不是这个直播间。已把服务器地址和推流码依次复制到剪贴板，") + pasteHint +
 		QStringLiteral("粘贴到「设置 → 推流 → 自定义」即可（直接 Ctrl+V 粘贴的是推流码）。"
-			       "没有开启剪贴板历史时，请用下面的「复制」按钮；也可以点「填入 OBS」由插件替你填写。");
+			       "没有开启剪贴板历史时，请用下面的「复制」按钮。");
 	const auto refresh = [=]() {
 		const bool ready = Core::ObsStreamTarget::matches(rtmpAddr, rtmpCode);
 		const bool streaming = obs_frontend_streaming_active();
@@ -304,10 +301,7 @@ void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, 
 			status->setText(notReadyText);
 		details->setVisible(!ready);
 		toggleDetails->setVisible(ready);
-		apply->setVisible(!ready);
-		apply->setEnabled(!streaming);
-		startStreaming->setVisible(!streaming);
-		startStreaming->setEnabled(ready);
+		startStreaming->setVisible(ready && !streaming);
 		(ready && !streaming ? startStreaming : close)->setDefault(true);
 		(ready && !streaming ? startStreaming : close)->setFocus();
 		dialog->adjustSize();
@@ -318,21 +312,6 @@ void DialogFactory::streamStarted(QWidget *parent, const std::string &rtmpAddr, 
 		toggleDetails->setText(details->isVisible() ? QStringLiteral("隐藏推流信息")
 							    : QStringLiteral("查看推流信息"));
 		dialog->adjustSize();
-	});
-	QObject::connect(apply, &QPushButton::clicked, dialog, [=]() {
-		const QString current = QString::fromStdString(Core::ObsStreamTarget::describeCurrent());
-		if (!confirm(dialog, QStringLiteral("填入 OBS 推流设置"),
-			     QStringLiteral("这会把 OBS 当前配置文件的推流设置\n\n%1\n\n替换为 B 站的服务器和推流码，"
-					    "并立即保存。以后要换回，需要在「设置 → 推流」中手动修改。")
-				     .arg(current),
-			     QStringLiteral("替换"), QStringLiteral("取消")))
-			return;
-		if (!Core::ObsStreamTarget::apply(rtmpAddr, rtmpCode)) {
-			message(QStringLiteral("无法写入 OBS 推流设置，请手动复制粘贴。"), QStringLiteral("填入 OBS"),
-				dialog);
-			return;
-		}
-		refresh();
 	});
 	QObject::connect(startStreaming, &QPushButton::clicked, dialog, [dialog]() {
 		if (!obs_frontend_streaming_active())

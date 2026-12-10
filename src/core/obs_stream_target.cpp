@@ -83,47 +83,4 @@ bool ObsStreamTarget::matches(const std::string &rtmpAddr, const std::string &rt
 	return sameStream(server, key, rtmpAddr, rtmpCode);
 }
 
-std::string ObsStreamTarget::describeCurrent()
-{
-	obs_service_t *service = obs_frontend_get_streaming_service();
-	if (!service)
-		return "未设置";
-	obs_data_t *settings = obs_service_get_settings(service);
-	std::string description;
-	const char *type = obs_service_get_type(service);
-	if (settings) {
-		const std::string name = obs_data_get_string(settings, "service");
-		const std::string server = obs_data_get_string(settings, "server");
-		if (type && std::string(type) == "rtmp_common" && !name.empty())
-			description = name;
-		else
-			description = "自定义";
-		if (!server.empty())
-			description += "（" + server + "）";
-		obs_data_release(settings);
-	}
-	return description.empty() ? "未设置" : description;
-}
-
-bool ObsStreamTarget::apply(const std::string &rtmpAddr, const std::string &rtmpCode)
-{
-	if (rtmpAddr.empty() || rtmpCode.empty() || obs_frontend_streaming_active())
-		return false;
-
-	obs_data_t *settings = obs_data_create();
-	obs_data_set_string(settings, "server", rtmpAddr.c_str());
-	obs_data_set_string(settings, "key", rtmpCode.c_str());
-	obs_data_set_bool(settings, "use_auth", false);
-	obs_service_t *service = obs_service_create("rtmp_custom", "default_service", settings, nullptr);
-	obs_data_release(settings);
-	if (!service)
-		return false;
-
-	// OBS keeps its own reference to the service it is given.
-	obs_frontend_set_streaming_service(service);
-	obs_frontend_save_streaming_service();
-	obs_service_release(service);
-	return true;
-}
-
 } // namespace Core
