@@ -138,8 +138,8 @@ The plugin will be installed to `/usr/lib/obs-plugins/` directory.
 3. **Start Streaming**:
     - Go to **Bilibili直播** → **开始直播** (Start Streaming).
     - Bilibili's stream key does not change, so it only has to be set up once:
-        - **First time**: copy the **Server Address** and **Stream Key** (hidden by default) into OBS **Settings** → **Stream** (Service: Custom), or click **填入 OBS…** (Fill into OBS) and confirm to let the plugin write them into the current profile. The plugin never changes the OBS stream settings on its own.
-        - **Afterwards**: the plugin compares the OBS stream settings read-only; once they already point at this room, the key is not shown again and **开始推流** (Start Streaming) is all that is needed.
+        - **First time**: after going live the plugin copies the **Server Address** and then the **Stream Key** to the clipboard. In OBS **Settings** → **Stream** (Service: Custom), paste the key with Ctrl+V and pick the server from the clipboard history with Win+V (or use the copy buttons when clipboard history is off). You can also click **填入 OBS…** (Fill into OBS) and confirm to let the plugin write them into the current profile. The plugin never changes the OBS stream settings on its own.
+        - **Afterwards**: the plugin compares the OBS stream settings read-only. It says so once the first time they match this room; later go-lives show no dialog, just start streaming in OBS. If the settings stop matching, the first-time flow comes back.
     - If Bilibili asks for face verification, complete it on your phone as the dialog says and click **重新开播** (Retry). Some categories require it for every broadcast; the plugin cannot skip it.
 
 4. **End Streaming**:
