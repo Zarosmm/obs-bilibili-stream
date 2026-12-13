@@ -11,10 +11,15 @@
 
 namespace Bili {
 // Response text, URLs and headers can contain credentials or account details.
-static bool apiError(const char *operation, int code, std::string &message)
+// Only the operation and the error code go to the log; Bilibili's own text is
+// shown to the user, because a bare number tells them nothing.
+static bool apiError(const char *operation, int code, const std::string &detail, std::string &message)
 {
 	obs_log(LOG_WARNING, "%s失败，Bilibili 错误码: %d", operation, code);
-	message = std::string(operation) + "失败，Bilibili 错误码: " + std::to_string(code);
+	if (detail.empty())
+		message = std::string(operation) + "失败，Bilibili 错误码: " + std::to_string(code);
+	else
+		message = std::string(operation) + "失败：" + detail + "（错误码 " + std::to_string(code) + "）";
 	return false;
 }
 
@@ -24,9 +29,10 @@ static bool readResponse(const char *operation, const Http::HttpResponse &respon
 	if (response.status != 200) {
 		obs_log(LOG_WARNING, "%s失败，HTTP 状态: %ld，超时: %d", operation, response.status,
 			static_cast<int>(response.timeout));
-		message = std::string(operation) + (response.timeout ? "超时，请重试"
-						    : response.status == 0
-							    ? "失败，请检查网络连接"
+		message = std::string(operation) + (response.timeout       ? "超时，请重试"
+						    : response.status == 0 ? "失败，请检查网络连接"
+						    : response.status == 412
+							    ? "失败：请求被 Bilibili 风控拦截（HTTP 412），请稍后再试"
 							    : "失败，HTTP 状态: " + std::to_string(response.status));
 		return false;
 	}
@@ -38,7 +44,114 @@ static bool readResponse(const char *operation, const Http::HttpResponse &respon
 		message = std::string(operation) + "失败，Bilibili 响应格式无效";
 		return false;
 	}
-	return json["code"].int_value() == 0 || apiError(operation, json["code"].int_value(), message);
+	return json["code"].int_value() == 0 ||
+	       apiError(operation, json["code"].int_value(), json["message"].string_value(), message);
+}
+
+static std::string trim(const std::string &text)
+{
+	const auto begin = text.find_first_not_of(" \t\r\n");
+	if (begin == std::string::npos)
+		return {};
+	const auto end = text.find_last_not_of(" \t\r\n");
+	return text.substr(begin, end - begin + 1);
+}
+
+static std::vector<std::pair<std::string, std::string>> parseCookies(const std::string &cookies)
+{
+	std::vector<std::pair<std::string, std::string>> pairs;
+	size_t start = 0;
+	while (start <= cookies.size()) {
+		size_t end = cookies.find(';', start);
+		if (end == std::string::npos)
+			end = cookies.size();
+		const std::string item = trim(cookies.substr(start, end - start));
+		const size_t eq = item.find('=');
+		if (eq != std::string::npos && eq > 0)
+			pairs.emplace_back(trim(item.substr(0, eq)), trim(item.substr(eq + 1)));
+		start = end + 1;
+	}
+	return pairs;
+}
+
+std::string cookieValue(const std::string &cookies, const std::string &name)
+{
+	for (const auto &pair : parseCookies(cookies)) {
+		if (pair.first == name)
+			return pair.second;
+	}
+	return {};
+}
+
+void mergeCookies(std::string &cookies, const std::string &setCookies)
+{
+	if (setCookies.empty())
+		return;
+	auto pairs = parseCookies(cookies);
+	for (const auto &update : parseCookies(setCookies)) {
+		auto it = std::find_if(pairs.begin(), pairs.end(),
+				       [&update](const auto &pair) { return pair.first == update.first; });
+		// Bilibili clears a cookie by setting it empty (or to "deleted").
+		const bool remove = update.second.empty() || update.second == "deleted";
+		if (it != pairs.end()) {
+			if (remove)
+				pairs.erase(it);
+			else
+				it->second = update.second;
+		} else if (!remove) {
+			pairs.push_back(update);
+		}
+	}
+	std::string merged;
+	for (const auto &pair : pairs) {
+		if (!merged.empty())
+			merged += "; ";
+		merged += pair.first + "=" + pair.second;
+	}
+	cookies = merged;
+}
+
+static bool hasSession(const std::string &cookies)
+{
+	return !cookieValue(cookies, "SESSDATA").empty() && !cookieValue(cookies, "bili_jct").empty() &&
+	       !cookieValue(cookies, "DedeUserID").empty();
+}
+
+// Normalizes a verification link from the start response: protocol-relative
+// and http links are upgraded to https; anything else is rejected.
+// bilibili:// deep links are kept, because they still scan in the app.
+static std::string normalizeFaceAuthUrl(const std::string &raw)
+{
+	const std::string value = trim(raw);
+	if (value.rfind("https://", 0) == 0 || value.rfind("bilibili://", 0) == 0)
+		return value;
+	if (value.rfind("//", 0) == 0)
+		return "https:" + value;
+	if (value.rfind("http://", 0) == 0)
+		return "https://" + value.substr(7);
+	return {};
+}
+
+static std::string faceAuthUrlFromData(const json11::Json &data)
+{
+	static const char *const keys[] = {"qr",       "qrcode",        "qrcode_url", "qr_url",
+					   "face_url", "face_auth_url", "jump_url",   "url"};
+	auto pick = [](const json11::Json &object) {
+		for (const char *key : keys) {
+			const std::string url = normalizeFaceAuthUrl(object[key].string_value());
+			if (!url.empty())
+				return url;
+		}
+		return std::string();
+	};
+	std::string url = pick(data);
+	for (const char *key : {"face_auth", "face_auth_info", "auth", "qr_info"}) {
+		if (!url.empty())
+			break;
+		if (data[key].is_object())
+			url = pick(data[key]);
+	}
+	return url;
 }
 
 static const std::vector<std::string> default_headers = {
@@ -101,6 +214,22 @@ std::string BiliApi::appsign(const std::vector<std::pair<std::string, std::strin
 	return query.str();
 }
 
+// Requests that carry the session keep whatever Bilibili sets on the way back,
+// as a browser would; otherwise refreshed cookies are silently lost.
+static Http::HttpResponse getWithCookies(const std::string &url, std::string &cookies)
+{
+	auto response = Http::HttpClient::get(url, BiliApi::buildHeaders(cookies));
+	mergeCookies(cookies, response.cookies);
+	return response;
+}
+
+static Http::HttpResponse postWithCookies(const std::string &url, const std::string &data, std::string &cookies)
+{
+	auto response = Http::HttpClient::post(url, data, BiliApi::buildHeaders(cookies));
+	mergeCookies(cookies, response.cookies);
+	return response;
+}
+
 void BiliApi::init()
 {
 	Http::HttpClient::init();
@@ -111,10 +240,34 @@ void BiliApi::cleanup()
 	Http::HttpClient::cleanup();
 }
 
-bool BiliApi::getQrCode(std::string &qr_data, std::string &qr_key, std::string &message)
+bool BiliApi::ensureDeviceId(std::string &cookies)
+{
+	if (!cookieValue(cookies, "buvid3").empty())
+		return false;
+
+	auto response = Http::HttpClient::get("https://api.bilibili.com/x/frontend/finger/spi", default_headers);
+	json11::Json json;
+	std::string message;
+	if (!readResponse("获取设备标识", response, json, message))
+		return false;
+	const auto buvid3 = json["data"]["b_3"].string_value();
+	const auto buvid4 = json["data"]["b_4"].string_value();
+	if (buvid3.empty())
+		return false;
+
+	std::string device = "buvid3=" + buvid3;
+	if (!buvid4.empty())
+		device += "; buvid4=" + buvid4;
+	if (cookieValue(cookies, "b_nut").empty())
+		device += "; b_nut=" + std::to_string(static_cast<long long>(time(nullptr)));
+	mergeCookies(cookies, device);
+	return true;
+}
+
+bool BiliApi::getQrCode(const std::string &cookies, std::string &qr_data, std::string &qr_key, std::string &message)
 {
 	auto response = Http::HttpClient::get("https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
-					      default_headers);
+					      buildHeaders(cookies));
 	json11::Json json;
 	if (!readResponse("获取登录二维码", response, json, message))
 		return false;
@@ -131,7 +284,10 @@ bool BiliApi::getQrCode(std::string &qr_data, std::string &qr_key, std::string &
 QrLoginStatus BiliApi::qrLogin(const std::string &qr_key, std::string &cookies, std::string &message)
 {
 	const auto url = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=" + qr_key;
-	auto response = Http::HttpClient::get(url, default_headers);
+	// Keep the device cookies the QR code was requested with, so the session
+	// starts out on the same device.
+	std::string jar = cookies;
+	auto response = Http::HttpClient::get(url, buildHeaders(jar));
 	json11::Json json;
 	if (!readResponse("检查扫码状态", response, json, message))
 		return QrLoginStatus::Error;
@@ -152,12 +308,12 @@ QrLoginStatus BiliApi::qrLogin(const std::string &qr_key, std::string &cookies, 
 	case 0:
 		break;
 	default:
-		apiError("检查扫码状态", code, message);
+		apiError("检查扫码状态", code, data["message"].string_value(), message);
 		return QrLoginStatus::Error;
 	}
 
-	cookies = response.cookies;
-	if (cookies.empty()) {
+	mergeCookies(jar, response.cookies);
+	if (!hasSession(jar)) {
 		const auto loginUrl = data["url"].string_value();
 		const auto target = QUrl::fromEncoded(QByteArray::fromStdString(loginUrl), QUrl::StrictMode);
 		const auto host = target.host();
@@ -168,32 +324,33 @@ QrLoginStatus BiliApi::qrLogin(const std::string &qr_key, std::string &cookies, 
 		    (host == QStringLiteral("passport.biligame.com") ||
 		     host == QStringLiteral("passport.bilibili.com")) &&
 		    target.path() == QStringLiteral("/x/passport-login/web/crossDomain")) {
-			cookies = Http::HttpClient::get(target.toEncoded().toStdString(), default_headers).cookies;
+			mergeCookies(jar,
+				     Http::HttpClient::get(target.toEncoded().toStdString(), default_headers).cookies);
 		}
 
 		// Older responses carry the cookies directly in the success URL.
-		if (cookies.empty()) {
+		if (!hasSession(jar)) {
 			const QUrlQuery query(target);
 			const auto session = query.queryItemValue(QStringLiteral("SESSDATA"), QUrl::FullyEncoded);
 			const auto csrf = query.queryItemValue(QStringLiteral("bili_jct"), QUrl::FullyEncoded);
 			const auto user = query.queryItemValue(QStringLiteral("DedeUserID"), QUrl::FullyEncoded);
 			if (!session.isEmpty() && !csrf.isEmpty() && !user.isEmpty())
-				cookies = "SESSDATA=" + session.toStdString() + "; bili_jct=" + csrf.toStdString() +
-					  "; DedeUserID=" + user.toStdString() + ";";
+				mergeCookies(jar, "SESSDATA=" + session.toStdString() + "; bili_jct=" +
+							  csrf.toStdString() + "; DedeUserID=" + user.toStdString());
 		}
 	}
-	if (cookies.empty()) {
+	if (!hasSession(jar)) {
 		obs_log(LOG_WARNING, "扫码登录响应缺少登录凭据");
 		message = "扫码登录失败，请关闭窗口后重新扫码";
 		return QrLoginStatus::Error;
 	}
+	cookies = jar;
 	return QrLoginStatus::Success;
 }
 
-bool BiliApi::checkLoginStatus(const std::string &cookies, std::string &message, std::string &mid)
+bool BiliApi::checkLoginStatus(std::string &cookies, std::string &message, std::string &mid)
 {
-	auto headers = buildHeaders(cookies);
-	auto response = Http::HttpClient::get("https://api.bilibili.com/x/web-interface/nav", headers);
+	auto response = getWithCookies("https://api.bilibili.com/x/web-interface/nav", cookies);
 	json11::Json json;
 	if (!readResponse("检查登录状态", response, json, message))
 		return false;
@@ -206,39 +363,46 @@ bool BiliApi::checkLoginStatus(const std::string &cookies, std::string &message,
 	return is_login;
 }
 
-bool BiliApi::getRoomIdAndCsrf(const std::string &cookies, std::string &room_id, std::string &csrf_token,
+bool BiliApi::getRoomIdAndCsrf(std::string &cookies, std::string &room_id, std::string &csrf_token, bool &live,
 			       std::string &message)
 {
+	live = false;
 	if (cookies.empty()) {
 		obs_log(LOG_ERROR, "Cookies 为空");
 		message = "Cookies 为空";
 		return false;
 	}
 
-	size_t pos = cookies.find("DedeUserID=");
-	if (pos == std::string::npos) {
+	const std::string dede_user_id = cookieValue(cookies, "DedeUserID");
+	if (dede_user_id.empty()) {
 		obs_log(LOG_ERROR, "无法从 Cookies 中提取 DedeUserID");
 		message = "无法从 Cookies 中提取 DedeUserID";
 		return false;
 	}
-	std::string dede_user_id = cookies.substr(pos + 11, cookies.find(';', pos) - pos - 11);
 
 	std::string url = "https://api.live.bilibili.com/room/v2/Room/room_id_by_uid?uid=" + dede_user_id;
-	auto headers = buildHeaders(cookies);
-	auto response = Http::HttpClient::get(url, headers);
+	auto response = getWithCookies(url, cookies);
 	json11::Json json;
 	if (!readResponse("获取直播间", response, json, message))
 		return false;
 
 	const auto room = json["data"]["room_id"].number_value();
-	pos = cookies.find("bili_jct=");
-	if (room <= 0 || pos == std::string::npos) {
+	csrf_token = cookieValue(cookies, "bili_jct");
+	if (room <= 0 || csrf_token.empty()) {
 		message = "无法获取有效的直播间或登录凭据";
 		return false;
 	}
-	csrf_token = cookies.substr(pos + 9, cookies.find(';', pos) - pos - 9);
 	room_id = std::to_string(static_cast<long long>(room));
-	return !csrf_token.empty();
+
+	// Learn whether the room is already live (started earlier, from another
+	// device, or before OBS restarted), so the menu can offer to stop it. A
+	// failure here is not fatal: the room is still usable.
+	auto info = getWithCookies("https://api.live.bilibili.com/room/v1/Room/get_info?room_id=" + room_id, cookies);
+	json11::Json infoJson;
+	std::string ignored;
+	if (readResponse("获取直播状态", info, infoJson, ignored))
+		live = infoJson["data"]["live_status"].int_value() == 1;
+	return true;
 }
 
 json11::Json BiliApi::getPartitionList(std::string &message)
@@ -255,9 +419,10 @@ json11::Json BiliApi::getPartitionList(std::string &message)
 	return json["data"];
 }
 
-bool BiliApi::startLive(const Config &config, std::string &rtmp_addr, std::string &rtmp_code, std::string &message,
-			std::string &face_qr)
+bool BiliApi::startLive(Config &config, std::string &rtmp_addr, std::string &rtmp_code, std::string &message,
+			int &error_code, std::string &face_url)
 {
+	error_code = 0;
 	if (config.room_id.empty() || config.csrf_token.empty()) {
 		message = "直播间尚未就绪，请重新扫码登录";
 		return false;
@@ -270,8 +435,8 @@ bool BiliApi::startLive(const Config &config, std::string &rtmp_addr, std::strin
 		"https://api.live.bilibili.com/xlive/app-blink/v1/liveVersionInfo/getHomePageLiveVersion?" +
 		version_query;
 
-	auto headers = buildHeaders(config.cookies);
-	auto version_response = Http::HttpClient::get(version_url, headers);
+	ensureDeviceId(config.cookies);
+	auto version_response = getWithCookies(version_url, config.cookies);
 	json11::Json json;
 	if (!readResponse("获取直播版本信息", version_response, json, message))
 		return false;
@@ -296,15 +461,18 @@ bool BiliApi::startLive(const Config &config, std::string &rtmp_addr, std::strin
 	std::string start_data = appsign(start_params, APP_KEY, APP_SECRET);
 
 	auto response =
-		Http::HttpClient::post("https://api.live.bilibili.com/room/v1/Room/startLive", start_data, headers);
+		postWithCookies("https://api.live.bilibili.com/room/v1/Room/startLive", start_data, config.cookies);
 	json = {};
 	if (!readResponse("开始直播", response, json, message)) {
-		if (json["code"].int_value() == 60024) {
-			face_qr = json["data"]["qr"].string_value();
-		} else if (json["code"].int_value() == 60043 && !config.mid.empty()) {
-			face_qr =
-				"https://www.bilibili.com/blackboard/live/face-auth-middle.html?source_event=400&mid=" +
-				config.mid;
+		error_code = json["code"].int_value();
+		if (error_code == FACE_AUTH_REQUIRED || error_code == FACE_AUTH_REQUIRED_ALT) {
+			face_url = faceAuthUrlFromData(json["data"]);
+			// 60043 usually comes without a link; the live face-verification page
+			// for this account is the one the plugin has always shown as a QR code.
+			if (face_url.empty() && !config.mid.empty())
+				face_url = "https://www.bilibili.com/blackboard/live/"
+					   "face-auth-middle.html?source_event=400&mid=" +
+					   config.mid;
 		}
 		return false;
 	}
@@ -320,17 +488,16 @@ bool BiliApi::startLive(const Config &config, std::string &rtmp_addr, std::strin
 	return true;
 }
 
-bool BiliApi::stopLive(const Config &config, std::string &message)
+bool BiliApi::stopLive(Config &config, std::string &message)
 {
 	std::string data = "room_id=" + config.room_id + "&platform=pc_link&csrf_token=" + config.csrf_token +
 			   "&csrf=" + config.csrf_token;
-	auto headers = buildHeaders(config.cookies);
-	auto response = Http::HttpClient::post("https://api.live.bilibili.com/room/v1/Room/stopLive", data, headers);
+	auto response = postWithCookies("https://api.live.bilibili.com/room/v1/Room/stopLive", data, config.cookies);
 	json11::Json json;
 	return readResponse("停止直播", response, json, message);
 }
 
-bool BiliApi::updateRoomInfo(const Config &config, std::string &message, const std::string &title, int areaId)
+bool BiliApi::updateRoomInfo(Config &config, std::string &message, const std::string &title, int areaId)
 {
 	if (title.empty() && areaId < 0) {
 		message = "无可更新内容";
@@ -352,9 +519,19 @@ bool BiliApi::updateRoomInfo(const Config &config, std::string &message, const s
 		data += "&area_id=" + std::to_string(areaId);
 	}
 	data += "&csrf_token=" + config.csrf_token + "&csrf=" + config.csrf_token;
-	auto headers = buildHeaders(config.cookies);
-	auto response = Http::HttpClient::post("https://api.live.bilibili.com/room/v1/Room/update", data, headers);
+	auto response = postWithCookies("https://api.live.bilibili.com/room/v1/Room/update", data, config.cookies);
 	json11::Json json;
 	return readResponse("更新直播间信息", response, json, message);
+}
+
+bool BiliApi::logout(const std::string &cookies, std::string &message)
+{
+	const std::string csrf = cookieValue(cookies, "bili_jct");
+	if (csrf.empty())
+		return true;
+	auto response = Http::HttpClient::post("https://passport.bilibili.com/login/exit/v2", "biliCSRF=" + csrf,
+					       buildHeaders(cookies));
+	json11::Json json;
+	return readResponse("退出登录", response, json, message);
 }
 } // namespace Bili

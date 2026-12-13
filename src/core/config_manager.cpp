@@ -28,6 +28,7 @@ void ConfigManager::load()
 
 	m_config.cookies = obs_data_get_string(settings, "cookies");
 	m_config.title = obs_data_get_string(settings, "title");
+	m_config.ready_notice = obs_data_get_string(settings, "ready_notice");
 	obs_data_set_default_int(settings, "part_id", m_config.part_id);
 	obs_data_set_default_int(settings, "area_id", m_config.area_id);
 	m_config.part_id = static_cast<int>(obs_data_get_int(settings, "part_id"));
@@ -52,6 +53,7 @@ void ConfigManager::save()
 	obs_data_t *settings = obs_data_create();
 	obs_data_set_string(settings, "cookies", m_config.cookies.c_str());
 	obs_data_set_string(settings, "title", m_config.title.c_str());
+	obs_data_set_string(settings, "ready_notice", m_config.ready_notice.c_str());
 	obs_data_set_int(settings, "part_id", m_config.part_id);
 	obs_data_set_int(settings, "area_id", m_config.area_id);
 	bool saved = false;

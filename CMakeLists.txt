@@ -33,6 +33,7 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
         src/json11/json11.hpp
         src/core/config_manager.hpp
         src/core/qr_generator.hpp
+        src/core/obs_stream_target.hpp
         src/ui/menu_manager.hpp
         src/ui/dialog_factory.hpp
         src/plugin-main.cpp
@@ -44,6 +45,7 @@ add_library(${CMAKE_PROJECT_NAME} MODULE
         src/json11/json11.cpp
         src/core/config_manager.cpp
         src/core/qr_generator.cpp
+        src/core/obs_stream_target.cpp
         src/ui/menu_manager.cpp
         src/ui/dialog_factory.cpp
 )
