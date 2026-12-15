@@ -24,6 +24,14 @@ struct Config {
 	int area_id = 86;
 };
 
+struct RoomInfo {
+	std::string title;
+	int area_id = 0;
+	int part_id = 0;
+	bool live = false;
+	bool valid = false;
+};
+
 enum class QrLoginStatus { Waiting, Scanned, Expired, Success, Error };
 
 // Bilibili answers a start request with one of these when the broadcast needs a
@@ -51,8 +59,11 @@ public:
 	// `cookies` holds the device cookies on entry and the full session on success.
 	static QrLoginStatus qrLogin(const std::string &qr_key, std::string &cookies, std::string &message);
 	static bool checkLoginStatus(std::string &cookies, std::string &message, std::string &mid);
-	static bool getRoomIdAndCsrf(std::string &cookies, std::string &room_id, std::string &csrf_token, bool &live,
-				     std::string &message);
+	static bool getRoomIdAndCsrf(std::string &cookies, std::string &room_id, std::string &csrf_token,
+				     RoomInfo &room_info, std::string &message);
+	// Reads the room's current title and partition. On failure `info` is invalid
+	// and the caller keeps whatever it had cached.
+	static bool getRoomInfo(std::string &cookies, const std::string &room_id, RoomInfo &info, std::string &message);
 	static json11::Json getPartitionList(std::string &message);
 	// Every call below updates `config.cookies` with what Bilibili sets, so the
 	// caller can keep the session the way a browser would.

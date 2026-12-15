@@ -3,6 +3,8 @@
 #include "md5.hpp"
 #include <curl/curl.h>
 #include <algorithm>
+#include <charconv>
+#include <limits>
 #include <sstream>
 #include <QUrl>
 #include <QUrlQuery>
@@ -55,6 +57,47 @@ static std::string trim(const std::string &text)
 		return {};
 	const auto end = text.find_last_not_of(" \t\r\n");
 	return text.substr(begin, end - begin + 1);
+}
+
+// Area ids arrive as numbers in get_info and as strings in getList. Reject
+// anything that is not a positive whole number so a malformed field cannot
+// replace a known-good partition.
+static bool parseAreaId(const json11::Json &value, int &id)
+{
+	if (value.is_number()) {
+		const double number = value.number_value();
+		if (!(number > 0) || number > std::numeric_limits<int>::max() ||
+		    static_cast<double>(static_cast<int>(number)) != number)
+			return false;
+		id = static_cast<int>(number);
+		return true;
+	}
+	if (!value.is_string())
+		return false;
+	const std::string text = value.string_value();
+	int parsed = 0;
+	const auto result = std::from_chars(text.data(), text.data() + text.size(), parsed);
+	if (result.ec != std::errc() || result.ptr != text.data() + text.size() || parsed <= 0)
+		return false;
+	id = parsed;
+	return true;
+}
+
+static bool parseRoomInfo(const json11::Json &data, RoomInfo &info, std::string &message)
+{
+	RoomInfo parsed;
+	const std::string title = data["title"].string_value();
+	if (!data["title"].is_string() || trim(title).empty() || !parseAreaId(data["area_id"], parsed.area_id) ||
+	    !parseAreaId(data["parent_area_id"], parsed.part_id)) {
+		obs_log(LOG_WARNING, "获取直播间信息失败，响应缺少标题或分区");
+		message = "获取直播间信息失败，Bilibili 响应缺少标题或分区";
+		return false;
+	}
+	parsed.title = title;
+	parsed.live = data["live_status"].int_value() == 1;
+	parsed.valid = true;
+	info = parsed;
+	return true;
 }
 
 static std::vector<std::pair<std::string, std::string>> parseCookies(const std::string &cookies)
@@ -363,10 +406,9 @@ bool BiliApi::checkLoginStatus(std::string &cookies, std::string &message, std::
 	return is_login;
 }
 
-bool BiliApi::getRoomIdAndCsrf(std::string &cookies, std::string &room_id, std::string &csrf_token, bool &live,
+bool BiliApi::getRoomIdAndCsrf(std::string &cookies, std::string &room_id, std::string &csrf_token, RoomInfo &room_info,
 			       std::string &message)
 {
-	live = false;
 	if (cookies.empty()) {
 		obs_log(LOG_ERROR, "Cookies 为空");
 		message = "Cookies 为空";
@@ -394,15 +436,27 @@ bool BiliApi::getRoomIdAndCsrf(std::string &cookies, std::string &room_id, std::
 	}
 	room_id = std::to_string(static_cast<long long>(room));
 
-	// Learn whether the room is already live (started earlier, from another
-	// device, or before OBS restarted), so the menu can offer to stop it. A
-	// failure here is not fatal: the room is still usable.
-	auto info = getWithCookies("https://api.live.bilibili.com/room/v1/Room/get_info?room_id=" + room_id, cookies);
-	json11::Json infoJson;
+	// The same response carries the title, partition and live state (a room may
+	// have been started from another device or before OBS restarted). A failure
+	// here is not fatal: the room is still usable and the cached values stay.
 	std::string ignored;
-	if (readResponse("获取直播状态", info, infoJson, ignored))
-		live = infoJson["data"]["live_status"].int_value() == 1;
+	getRoomInfo(cookies, room_id, room_info, ignored);
 	return true;
+}
+
+bool BiliApi::getRoomInfo(std::string &cookies, const std::string &room_id, RoomInfo &info, std::string &message)
+{
+	info = RoomInfo{};
+	if (room_id.empty()) {
+		message = "无法获取直播间信息，直播间尚未就绪";
+		return false;
+	}
+	auto response =
+		getWithCookies("https://api.live.bilibili.com/room/v1/Room/get_info?room_id=" + room_id, cookies);
+	json11::Json json;
+	if (!readResponse("获取直播间信息", response, json, message))
+		return false;
+	return parseRoomInfo(json["data"], info, message);
 }
 
 json11::Json BiliApi::getPartitionList(std::string &message)

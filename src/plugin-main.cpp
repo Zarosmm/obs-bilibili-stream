@@ -3,6 +3,7 @@
 #include <obs-frontend-api.h>
 #include <QMainWindow>
 #include <QDesktopServices>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 #include <memory>
@@ -24,12 +25,12 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 struct LoginResult {
 	bool loggedIn = false;
 	bool roomOk = false;
-	bool live = false;
 	std::string message;
 	std::string mid;
 	std::string roomId;
 	std::string csrfToken;
 	std::string cookies;
+	Bili::RoomInfo roomInfo;
 };
 
 struct QrCodeResult {
@@ -55,6 +56,36 @@ struct UpdateResult {
 	std::string message;
 	std::string cookies;
 };
+
+struct RoomSettingsResult {
+	Bili::RoomInfo roomInfo;
+	json11::Json partitions;
+	std::string infoMessage;
+	std::string partitionMessage;
+	std::string cookies;
+};
+
+// Copies the fields the settings dialog shows. Returns true when persisted
+// values changed, so the caller knows whether a save is needed.
+static bool applyRoomInfo(Bili::Config &config, const Bili::RoomInfo &info)
+{
+	if (!info.valid)
+		return false;
+	bool changed = false;
+	if (config.title != info.title) {
+		config.title = info.title;
+		changed = true;
+	}
+	if (config.area_id != info.area_id) {
+		config.area_id = info.area_id;
+		changed = true;
+	}
+	if (config.part_id != info.part_id) {
+		config.part_id = info.part_id;
+		changed = true;
+	}
+	return changed;
+}
 
 class BilibiliStreamPlugin : public QObject {
 	Q_OBJECT
@@ -198,17 +229,18 @@ void BilibiliStreamPlugin::refreshLoginState(const std::string &cookies, bool in
 				Bili::BiliApi::checkLoginStatus(result->cookies, result->message, result->mid);
 			if (result->loggedIn)
 				result->roomOk = Bili::BiliApi::getRoomIdAndCsrf(result->cookies, result->roomId,
-										 result->csrfToken, result->live,
+										 result->csrfToken, result->roomInfo,
 										 result->message);
 		},
 		[this, interactive, result]() {
 			auto &cfg = m_config.config();
+			bool save = false;
 			if (result->loggedIn) {
 				if (cfg.mid != result->mid)
 					cfg.streaming = false;
 				if (cfg.cookies != result->cookies) {
 					cfg.cookies = result->cookies;
-					m_config.save();
+					save = true;
 				}
 			}
 			if (!interactive || result->loggedIn) {
@@ -218,9 +250,14 @@ void BilibiliStreamPlugin::refreshLoginState(const std::string &cookies, bool in
 				cfg.csrf_token = result->roomOk ? result->csrfToken : std::string{};
 				// The room may have been started before OBS was restarted or
 				// from another device; follow what Bilibili reports.
-				if (result->roomOk)
-					cfg.streaming = result->live;
+				if (result->roomOk && result->roomInfo.valid) {
+					cfg.streaming = result->roomInfo.live;
+					if (applyRoomInfo(cfg, result->roomInfo))
+						save = true;
+				}
 			}
+			if (save)
+				m_config.save();
 			m_checkingLogin = false;
 			setBusy(false);
 			if (interactive && !result->roomOk) {
@@ -495,21 +532,38 @@ void BilibiliStreamPlugin::onUpdateRoomInfo()
 		return;
 
 	auto parent = (QWidget *)obs_frontend_get_main_window();
-	// The partition list is needed to build the dialog: fetch it on the worker
-	// thread first (the dialog used to do this synchronously while opening) and
-	// only then show the dialog.
-	auto partitionData = std::make_shared<json11::Json>();
-	auto result = std::make_shared<UpdateResult>();
+	// The dialog shows the room's current title and partition, so fetch them
+	// together with the partition list on the worker thread. Only then show the
+	// dialog; a failed room-info request falls back to the last saved values.
+	auto config = m_config.config();
+	auto result = std::make_shared<RoomSettingsResult>();
 	setBusy(true);
 	Http::HttpClient::runAsync(
-		this, [partitionData, result]() { *partitionData = Bili::BiliApi::getPartitionList(result->message); },
-		[this, parent, partitionData, result]() {
+		this,
+		[config, result]() mutable {
+			Bili::BiliApi::getRoomInfo(config.cookies, config.room_id, result->roomInfo,
+						   result->infoMessage);
+			result->cookies = config.cookies;
+			result->partitions = Bili::BiliApi::getPartitionList(result->partitionMessage);
+		},
+		[this, parent, result]() {
 			setBusy(false);
+			keepCookies(result->cookies);
 			auto &cfg = m_config.config();
+			if (applyRoomInfo(cfg, result->roomInfo))
+				m_config.save();
+			QStringList errors;
+			if (!result->roomInfo.valid) {
+				QString error = QString::fromUtf8(result->infoMessage.c_str());
+				if (error.isEmpty())
+					error = QStringLiteral("获取直播间信息失败");
+				errors << error + QStringLiteral("。当前显示上次保存的信息。");
+			}
+			if (!result->partitionMessage.empty())
+				errors << QString::fromUtf8(result->partitionMessage.c_str());
 			UI::DialogFactory::roomSettings(
-				parent, cfg.room_id, cfg.title, cfg.area_id, cfg.part_id, *partitionData,
-				QString::fromUtf8(result->message),
-				[this](const std::string &title) { applyRoomTitle(title); },
+				parent, cfg.room_id, cfg.title, cfg.area_id, cfg.part_id, result->partitions,
+				errors.join('\n'), [this](const std::string &title) { applyRoomTitle(title); },
 				[this](int areaId, int partId) { applyRoomPartition(areaId, partId); });
 		});
 }
